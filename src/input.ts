@@ -4,12 +4,15 @@ import type { Engine, Lock } from "./engine";
 import type { Layout } from "./layout";
 import { clamp, inBounds } from "./math";
 import type { Performance } from "./performance";
+import type { Recorder } from "./recorder";
 import type { Renderer } from "./render";
 import { KEYS } from "./theory";
 
 export type DomControls = {
   canvas: HTMLCanvasElement;
   playBtn: HTMLButtonElement;
+  drumsBtn: HTMLButtonElement;
+  recBtn: HTMLButtonElement;
   bpmInput: HTMLInputElement;
   volumeEl: HTMLDivElement;
   guideDialog: HTMLDialogElement;
@@ -25,8 +28,9 @@ export function wireInput(
   engine: Engine,
   fx: Performance,
   renderer: Renderer,
+  recorder: Recorder,
 ) {
-  const { canvas, playBtn, bpmInput, volumeEl, guideDialog } = dom;
+  const { canvas, playBtn, drumsBtn, recBtn, bpmInput, volumeEl, guideDialog } = dom;
 
   const syncPlayButton = (playing: boolean) => {
     playBtn.textContent = playing ? "STOP" : "PLAY";
@@ -41,6 +45,38 @@ export function wireInput(
   const setVolume = wireVolume(volumeEl, audio);
   wireGuide(guideDialog);
   wireBpm(bpmInput, clock);
+
+  const toggleDrums = () => {
+    audio.setDrumsMuted(!audio.drumsMuted);
+    drumsBtn.classList.toggle("off", audio.drumsMuted);
+    drumsBtn.setAttribute("aria-pressed", String(!audio.drumsMuted));
+  };
+
+  // Recording needs a running transport; pressing REC while stopped starts playback and arms for the first bar
+  const toggleRecord = () => {
+    if (!recorder.active() && !clock.playing) {
+      if (fx.state.mode !== "groove" && fx.state.mode !== "climax") fx.cancel();
+      // Wait for the capture worklet, then arm *before* starting so a stopped transport records from its first bar
+      audio.ensure();
+      audio.ready().then(() => {
+        if (clock.playing || recorder.active()) return;
+        recorder.toggle(true);
+        togglePlay();
+      });
+      return;
+    }
+    recorder.toggle();
+  };
+
+  drumsBtn.addEventListener("click", () => {
+    toggleDrums();
+    drumsBtn.blur();
+  });
+
+  recBtn.addEventListener("click", () => {
+    toggleRecord();
+    recBtn.blur();
+  });
 
   playBtn.addEventListener("click", () => {
     if (fx.state.mode !== "groove" && fx.state.mode !== "climax") fx.cancel();
@@ -274,6 +310,15 @@ export function wireInput(
         engine.playKey(lane);
         if (clock.playing) engine.pressHold(lane);
       }
+      return;
+    }
+
+    if (e.key.toLowerCase() === "m") {
+      if (!e.repeat) toggleDrums();
+      return;
+    }
+    if (e.key.toLowerCase() === "r") {
+      if (!e.repeat) toggleRecord();
       return;
     }
 

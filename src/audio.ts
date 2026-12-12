@@ -1,5 +1,6 @@
 import { clamp } from "./math";
 import { PAN_WORKLET_CODE, PAN_WORKLET_NAME } from "./pan-worklet";
+import { REC_WORKLET_CODE, REC_WORKLET_NAME } from "./rec-worklet";
 import { noteAt } from "./theory";
 
 const SOFT_CLIP_MAX_IN = 8;
@@ -8,6 +9,7 @@ const SOFT_CLIP_CEILING = 0.92;
 const MAX_FALLBACK_PAN_VOICES = 24;
 const MAX_PERC_VOICES = 28;
 const STALE_EVENT_SEC = 0.06;
+export type LoopCapture = { channels: [Float32Array, Float32Array]; sampleRate: number };
 
 type ChokeableVoice = {
   endAt: number;
@@ -40,6 +42,12 @@ export function createAudio() {
   let echoSend!: GainNode;
   let echoDelay!: DelayNode;
   let nakedBus!: GainNode;
+  let drumBus!: GainNode;
+  let recorder: AudioWorkletNode | null = null;
+  let recPending: { resolve: (capture: LoopCapture | null) => void; startFrame: number } | null = null;
+  // Delay through the mastering chain (compressor look-ahead + oversampled clipper), measured once per context
+  let masterLatencyFrames = 0;
+  let drumsMuted = false;
   let workletMusic: AudioWorkletNode | null = null;
   let workletNaked: AudioWorkletNode | null = null;
   let workletReady: Promise<void> = Promise.resolve();
@@ -121,6 +129,53 @@ export function createAudio() {
         cancelAndHold(masterOut.gain, t);
         masterOut.gain.setTargetAtTime(volume, t, 0.02);
       }
+    },
+
+    get drumsMuted() {
+      return drumsMuted;
+    },
+    // Mutes the percussion bus only (kick, hat, tak, clap, crash); sub, bass and the handpan keep playing
+    setDrumsMuted(muted: boolean) {
+      drumsMuted = muted;
+      if (ctx) {
+        const t = ctx.currentTime;
+        cancelAndHold(drumBus.gain, t);
+        drumBus.gain.setTargetAtTime(muted ? 0 : 1, t, 0.012);
+      }
+    },
+
+    canRecord: () => recorder !== null,
+    isRecording: () => recPending !== null,
+
+    // Sample-accurate capture of the mastered mix (pre user-volume). `when` is the AudioContext time of the first beat.
+    recordStart(when: number) {
+      if (!ctx || !recorder || recPending) return false;
+      const startFrame = Math.round(when * ctx.sampleRate) + masterLatencyFrames;
+      recPending = { resolve: () => {}, startFrame };
+      recorder.port.postMessage({ type: "start", frame: startFrame });
+      return true;
+    },
+
+    // `when` is the AudioContext time of the first beat *after* the loop. Resolves with exactly that many frames.
+    // `xfadeSec` of post-roll is captured past the loop end and folded into the head so the loop wraps seamlessly.
+    recordStop(when: number, xfadeSec = 0.03): Promise<LoopCapture | null> {
+      if (!ctx || !recorder || !recPending) return Promise.resolve(null);
+      const sr = ctx.sampleRate;
+      const pending = recPending;
+      const loopFrames = Math.round(when * sr) + masterLatencyFrames - pending.startFrame;
+      const xfade = Math.min(Math.round(Math.max(0, xfadeSec) * sr), Math.floor(loopFrames / 2));
+      return new Promise((resolve) => {
+        pending.resolve = (capture) => resolve(capture && foldLoopTail(capture, loopFrames, xfade));
+        recorder!.port.postMessage({ type: "stop", frame: pending.startFrame + loopFrames + xfade });
+      });
+    },
+
+    recordCancel() {
+      if (!recorder || !recPending) return;
+      const pending = recPending;
+      recPending = null;
+      recorder.port.postMessage({ type: "cancel" });
+      pending.resolve(null);
     },
 
     pan(lane: number, when = 0, vel = 0.8, durSteps = 4, octave = 0, bare = false, bright = 0) {
@@ -237,7 +292,7 @@ export function createAudio() {
 
       const dur = 0.3;
       const g = createEnvelope(c, t, 0.003, 0.56 * vel, dur);
-      g.connect(bus);
+      g.connect(drumBus);
       const osc = triggerOsc(c, "sine", 130, t, dur, g);
       osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
 
@@ -257,16 +312,16 @@ export function createAudio() {
 
       const bodyDur = 0.46;
       const body = createEnvelope(c, t, 0.002, 0.68 * vel, bodyDur);
-      body.connect(bus);
+      body.connect(drumBus);
       const bodyOsc = triggerOsc(c, "sine", 160, t, bodyDur, body);
       bodyOsc.frequency.exponentialRampToValueAtTime(44, t + 0.12);
 
       const transientDur = 0.025;
       const transient = createEnvelope(c, t, 0.002, 0.22 * vel, transientDur);
-      transient.connect(bus);
+      transient.connect(drumBus);
       const triOsc = triggerOsc(c, "triangle", 1050, t, transientDur, transient);
 
-      const hit = triggerNoiseHit(c, noise, t, "highpass", 3500, 0.7, 0.1 * vel, 0.012, bus);
+      const hit = triggerNoiseHit(c, noise, t, "highpass", 3500, 0.7, 0.1 * vel, 0.012, drumBus);
 
       const voice = makeVoice([body, transient, hit.filter, hit.gain], [bodyOsc, triOsc, hit.src], body.gain, t + bodyDur + 0.03, () => {
         if (activeKick === voice) activeKick = null;
@@ -280,7 +335,7 @@ export function createAudio() {
       if (t === null) return;
       const vel = clamp(v, 0, 1.1);
       const dur = open ? 0.16 : 0.035;
-      const hit = triggerNoiseHit(c, noise, t, "highpass", open ? 6000 : 7500, 0.8, 0.11 * vel, dur, bus);
+      const hit = triggerNoiseHit(c, noise, t, "highpass", open ? 6000 : 7500, 0.8, 0.11 * vel, dur, drumBus);
       const voice = makeVoice([hit.filter, hit.gain], [hit.src], hit.gain.gain, t + dur + 0.03, () => removeVoice(activePerc, voice));
       trackPerc(voice, t);
     },
@@ -293,9 +348,9 @@ export function createAudio() {
       const p = clamp(pitch, 0.4, 3);
 
       const dur = 0.07;
-      const hit = triggerNoiseHit(c, noise, t, "bandpass", clamp(2400 * p, 200, 14000), 1.6, 0.22 * vel, dur, bus);
+      const hit = triggerNoiseHit(c, noise, t, "bandpass", clamp(2400 * p, 200, 14000), 1.6, 0.22 * vel, dur, drumBus);
       const g = createEnvelope(c, t, 0.002, 0.13 * vel, 0.06);
-      g.connect(bus);
+      g.connect(drumBus);
       const osc = triggerOsc(c, "triangle", 300 * p, t, 0.06, g);
 
       const voice = makeVoice([hit.filter, hit.gain, g], [hit.src, osc], hit.gain.gain, t + dur + 0.03, () => removeVoice(activePerc, voice));
@@ -310,7 +365,7 @@ export function createAudio() {
 
       for (const offset of [0, 0.011, 0.023]) {
         const dur = offset ? 0.03 : 0.16;
-        const hit = triggerNoiseHit(c, noise, t + offset, "bandpass", 1500, 1.2, 0.2 * vel, dur, bus);
+        const hit = triggerNoiseHit(c, noise, t + offset, "bandpass", 1500, 1.2, 0.2 * vel, dur, drumBus);
         const voice = makeVoice([hit.filter, hit.gain], [hit.src], hit.gain.gain, t + offset + dur + 0.03, () => removeVoice(activePerc, voice));
         trackPerc(voice, t);
       }
@@ -322,8 +377,8 @@ export function createAudio() {
       if (t === null) return;
       const vel = clamp(v, 0, 1.1);
 
-      const h1 = triggerNoiseHit(c, noise, t, "highpass", 5200, 0.6, 0.22 * vel, 1.85, bus);
-      const h2 = triggerNoiseHit(c, noise, t, "bandpass", 9000, 0.8, 0.14 * vel, 1.2, bus);
+      const h1 = triggerNoiseHit(c, noise, t, "highpass", 5200, 0.6, 0.22 * vel, 1.85, drumBus);
+      const h2 = triggerNoiseHit(c, noise, t, "bandpass", 9000, 0.8, 0.14 * vel, 1.2, drumBus);
       const voice = makeVoice([h1.filter, h1.gain, h2.filter, h2.gain], [h1.src, h2.src], h1.gain.gain, t + 1.9, () => removeVoice(activePerc, voice));
       trackPerc(voice, t);
     },
@@ -445,7 +500,8 @@ export function createAudio() {
     },
 
     duck(when: number, depth = 0.55, releaseSec = 0.16) {
-      if (!ctx) return;
+      // No kick to pump against while the drums are muted
+      if (!ctx || drumsMuted) return;
       const t = Math.max(ctx.currentTime, when);
       const safeDepth = clamp(depth, 0, 0.92);
       cancelAndHold(musicBus.gain, t);
@@ -523,40 +579,18 @@ export function createAudio() {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const c = (ctx = new AudioCtx());
 
-    // Mastering chain: masterMix -> dcBlocker -> busComp -> softCeiling (4x oversampled) -> masterOut (user volume) -> destination
-    // Placing user volume after dynamics keeps tonal balance consistent at every volume level and prevents DAC clipping even at 100%.
-    masterMix = c.createGain();
-    masterMix.gain.value = 1;
-
-    const dcBlocker = createFilter(c, "highpass", 24, 0.707);
-
-    const compressor = c.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.knee.value = 10;
-    compressor.ratio.value = 6;
-    compressor.attack.value = 0.002;
-    compressor.release.value = 0.1;
-
-    const postCompTrim = c.createGain();
-    postCompTrim.gain.value = 0.95;
-
-    const softClipPre = c.createGain();
-    softClipPre.gain.value = 1 / SOFT_CLIP_MAX_IN;
-
-    const softCeiling = c.createWaveShaper();
-    softCeiling.curve = createSoftCeilingCurve(32769, SOFT_CLIP_MAX_IN, SOFT_CLIP_KNEE, SOFT_CLIP_CEILING);
-    softCeiling.oversample = "4x";
+    const master = createMasterChain(c);
+    masterMix = master.input;
 
     masterOut = c.createGain();
     masterOut.gain.value = volume;
-
-    masterMix.connect(dcBlocker);
-    dcBlocker.connect(compressor);
-    compressor.connect(postCompTrim);
-    postCompTrim.connect(softClipPre);
-    softClipPre.connect(softCeiling);
-    softCeiling.connect(masterOut);
+    master.output.connect(masterOut);
     masterOut.connect(c.destination);
+
+    masterLatencyFrames = Math.round(0.006 * c.sampleRate);
+    measureMasterLatency(c.sampleRate).then((frames) => {
+      if (frames !== null) masterLatencyFrames = frames;
+    });
 
     lpf = createFilter(c, "lowpass", 18000, 0.707);
     hpf = createFilter(c, "highpass", 20, 0.707);
@@ -602,6 +636,10 @@ export function createAudio() {
 
     musicBus = c.createGain();
     musicBus.connect(bus);
+
+    drumBus = c.createGain();
+    drumBus.gain.value = drumsMuted ? 0 : 1;
+    drumBus.connect(bus);
 
     panFallbackBus = c.createGain();
     panFallbackBus.connect(musicBus);
@@ -650,14 +688,128 @@ export function createAudio() {
           workletMusic = musicNode;
           workletNaked = nakedNode;
         })
+        .then(() => loadRecorder(c, master.output))
         .catch(() => {
           URL.revokeObjectURL(url);
         });
     }
   }
+
+  // Loop recorder taps the mastered signal before the user volume, so exports are level-consistent
+  function loadRecorder(c: AudioContext, tap: AudioNode) {
+    const blob = new Blob([REC_WORKLET_CODE], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    return c.audioWorklet
+      .addModule(url)
+      .then(() => {
+        if (ctx !== c) return;
+        const node = new AudioWorkletNode(c, REC_WORKLET_NAME, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 2,
+          channelCountMode: "explicit",
+          outputChannelCount: [1],
+        });
+        // Silent connection to the destination keeps the node pulled by the render graph in every browser
+        const keepAlive = c.createGain();
+        keepAlive.gain.value = 0;
+        tap.connect(node);
+        node.connect(keepAlive);
+        keepAlive.connect(c.destination);
+        node.port.onmessage = (e: MessageEvent<{ type: string; left: Float32Array; right: Float32Array }>) => {
+          if (e.data.type !== "done" || !recPending) return;
+          const pending = recPending;
+          recPending = null;
+          pending.resolve({ channels: [e.data.left, e.data.right], sampleRate: c.sampleRate });
+        };
+        recorder = node;
+      })
+      .finally(() => URL.revokeObjectURL(url));
+  }
 }
 
 export type AudioEngine = ReturnType<typeof createAudio>;
+
+// Mastering chain: input -> dcBlocker -> busComp -> softCeiling (4x oversampled) -> output. User volume is applied after it,
+// which keeps tonal balance consistent at every volume level and prevents DAC clipping even at 100%.
+function createMasterChain(c: BaseAudioContext) {
+  const input = c.createGain();
+  input.gain.value = 1;
+
+  const dcBlocker = createFilter(c, "highpass", 24, 0.707);
+
+  const compressor = c.createDynamicsCompressor();
+  compressor.threshold.value = -14;
+  compressor.knee.value = 10;
+  compressor.ratio.value = 6;
+  compressor.attack.value = 0.002;
+  compressor.release.value = 0.1;
+
+  const postCompTrim = c.createGain();
+  postCompTrim.gain.value = 0.95;
+
+  const softClipPre = c.createGain();
+  softClipPre.gain.value = 1 / SOFT_CLIP_MAX_IN;
+
+  const softCeiling = c.createWaveShaper();
+  softCeiling.curve = createSoftCeilingCurve(32769, SOFT_CLIP_MAX_IN, SOFT_CLIP_KNEE, SOFT_CLIP_CEILING);
+  softCeiling.oversample = "4x";
+
+  input.connect(dcBlocker);
+  dcBlocker.connect(compressor);
+  compressor.connect(postCompTrim);
+  postCompTrim.connect(softClipPre);
+  softClipPre.connect(softCeiling);
+
+  return { input, output: softCeiling as AudioNode };
+}
+
+// Push an impulse through an offline copy of the mastering chain and see where it lands. Without this the capture
+// would start a few ms ahead of the audible downbeat (compressor look-ahead differs per browser).
+async function measureMasterLatency(sampleRate: number): Promise<number | null> {
+  try {
+    const Offline = window.OfflineAudioContext || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+    const length = Math.ceil(sampleRate * 0.1);
+    const oc = new Offline(1, length, sampleRate);
+    const chain = createMasterChain(oc);
+    const impulse = oc.createBuffer(1, 1, sampleRate);
+    impulse.getChannelData(0)[0] = 0.1;
+    const src = oc.createBufferSource();
+    src.buffer = impulse;
+    src.connect(chain.input);
+    chain.output.connect(oc.destination);
+    src.start(0);
+    const data = (await oc.startRendering()).getChannelData(0);
+    let peak = 0;
+    let at = 0;
+    for (let i = 0; i < data.length; i++) {
+      const abs = Math.abs(data[i]);
+      if (abs > peak) {
+        peak = abs;
+        at = i;
+      }
+    }
+    return peak > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+// The capture holds loopFrames + xfade frames. Fade the post-roll (what the music does right after the loop end)
+// into the loop head, so playback that wraps from the last sample to the first is continuous.
+function foldLoopTail(capture: LoopCapture, loopFrames: number, xfade: number): LoopCapture {
+  const channels = capture.channels.map((data) => {
+    const out = data.slice(0, loopFrames);
+    if (data.length >= loopFrames + xfade) {
+      for (let i = 0; i < xfade; i++) {
+        const u = i / xfade;
+        out[i] = data[i] * u + data[loopFrames + i] * (1 - u);
+      }
+    }
+    return out;
+  }) as [Float32Array, Float32Array];
+  return { channels, sampleRate: capture.sampleRate };
+}
 
 function cancelAndHold(param: AudioParam, time: number) {
   if (typeof param.cancelAndHoldAtTime === "function") {
@@ -728,7 +880,7 @@ function removeVoice<T>(list: T[], item: T) {
   if (idx >= 0) list.splice(idx, 1);
 }
 
-function createFilter(ctx: AudioContext, type: BiquadFilterType, frequency: number, q: number) {
+function createFilter(ctx: BaseAudioContext, type: BiquadFilterType, frequency: number, q: number) {
   const filter = ctx.createBiquadFilter();
   filter.type = type;
   filter.frequency.value = frequency;
