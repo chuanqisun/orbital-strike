@@ -79,7 +79,7 @@ export function createRecorder(audio: AudioEngine, clock: Clock, engine: Engine,
       // One 16th of post-roll: long enough to carry ringing tails across the seam, short enough to end before the next hit
       audio.recordStop(when, Math.min(clock.stepDur(), 0.25)).then((capture) => {
         if (capture) {
-          const filename = `orbital-strike-${bpm}bpm-${bars}bars.wav`;
+          const filename = `orbital-strike-${bpm}bpm-${bars}bars-${timestamp()}.wav`;
           const url = URL.createObjectURL(encodeWav(capture, bars * 4, bpm));
           download(url, filename);
           state.result = { url, filename, bars, at: performance.now() };
@@ -191,6 +191,13 @@ export function encodeWav({ channels, sampleRate }: LoopCapture, beats: number, 
   f32(bpm);
 
   return new Blob([view.buffer], { type: "audio/wav" });
+}
+
+// Local YYYYMMDD-HHMMSS, so repeated takes get distinct, sortable names instead of "(1)" suffixes
+function timestamp() {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 function download(url: string, filename: string) {
