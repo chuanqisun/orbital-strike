@@ -45,6 +45,129 @@ body {
   text-decoration: none;
 }
 
+#header button.off {
+  color: rgba(255, 255, 255, 0.4);
+  border-color: rgba(255, 255, 255, 0.2);
+  text-decoration: line-through;
+}
+
+#rec {
+  min-width: 8ch;
+}
+
+#recbar {
+  position: fixed;
+  top: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 9px;
+  background: rgba(0, 0, 0, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #fff;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+#recbar[hidden] {
+  display: none;
+}
+
+#recbar .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid #ff5a1f;
+}
+
+#recbar .count {
+  display: inline-block;
+  min-width: 1ch;
+  font: bold 20px monospace;
+  color: #ff5a1f;
+  transform-origin: center;
+}
+
+#recbar .count:empty,
+#recbar .dl {
+  display: none;
+}
+
+#recbar .dl {
+  color: #fff;
+  cursor: pointer;
+}
+
+#recbar .bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+#recbar .bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+#recbar[data-mode="recording"] {
+  border-color: #ff2a1f;
+}
+
+#recbar[data-mode="recording"] .dot {
+  background: #ff2a1f;
+  border-color: #ff2a1f;
+  animation: rec-blink 1s steps(2, start) infinite;
+}
+
+#recbar[data-mode="recording"] .count {
+  font: 11px monospace;
+  color: #fff;
+}
+
+#recbar[data-mode="recording"] .bar i {
+  background: #ff2a1f;
+}
+
+#recbar[data-mode="done"] {
+  border-color: #3ddc84;
+}
+
+#recbar[data-mode="done"] .dot {
+  background: #3ddc84;
+  border-color: #3ddc84;
+}
+
+#recbar[data-mode="done"] .dl {
+  display: inline;
+}
+
+#recbar[data-mode="done"] .bar i {
+  background: #3ddc84;
+}
+
+#recbar[data-mode="cancelled"] {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+@keyframes rec-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+#rec.on {
+  color: #ff5a1f;
+  border-color: #ff5a1f;
+}
+
 #header button,
 #header a,
 #header label.bpm,

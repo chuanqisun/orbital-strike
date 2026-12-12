@@ -34,6 +34,11 @@ Hold <kbd>Space</kbd> to open the radial **DROP / STOP HUD** centered on the poi
 
 ![Drop the beat](docs/media/04-drop-the-beat.gif)
 
+### 5. Mute Drums & Export a Loop
+
+- Press <kbd>M</kbd> (or the `DRUMS` button) to mute / unmute the percussion (kick, hats, taks, claps, crashes). Sub, bass and the handpan keep playing.
+- Press <kbd>R</kbd> (or the `REC` button) to record a loop. A status strip under the header counts in the beats to the next **1** of the `i–VI–VII–i` progression, recording starts there sample-accurately, shows bar / beat progress, and stops by itself after exactly one full cycle of the progression and every un-muted attention box. The result downloads automatically as a 24-bit WAV (`orbital-strike-<bpm>bpm-<bars>bars-<date>-<time>.wav`) whose tail is crossfaded into its head, with loop and tempo markers embedded, so it loops cleanly when dropped into a DAW or sampler. If the browser blocks the automatic download, the strip keeps a `DOWNLOAD AGAIN` link. Press again to cancel; stopping playback or changing BPM also cancels.
+
 ## Development
 
 ```bash

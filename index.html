@@ -12,11 +12,15 @@
 
     <div id="header">
       <button id="play">PLAY</button>
+      <button id="drums" aria-pressed="true" title="Mute / unmute drums (M)">DRUMS</button>
+      <button id="rec" title="Record one full loop: counts in to the next 1, stops by itself, downloads a WAV (R)">REC</button>
       <button id="help" commandfor="guide" command="show-modal">HELP</button>
       <div id="volume" role="slider" tabindex="0" aria-label="Master volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="80"></div>
       <label class="bpm"> BPM <input id="bpm" type="number" min="60" max="180" step="1" value="105" aria-label="Tempo in BPM" /> </label>
       <a id="repo" href="https://github.com/chuanqisun/orbital-strike" target="_blank" rel="noopener noreferrer">REPO</a>
     </div>
+
+    <div id="recbar" role="status" aria-live="polite" hidden></div>
 
     <dialog id="guide" aria-labelledby="guide-title">
       <header>
@@ -33,6 +37,10 @@
             <dd>type, or scroll (⇧ ×5)</dd>
             <dt>volume</dt>
             <dd>click, drag or scroll</dd>
+            <dt>M, DRUMS</dt>
+            <dd>mute / unmute the drums</dd>
+            <dt>R, REC</dt>
+            <dd>count in to the next 1, record one full loop, stop &amp; download WAV by itself (again = cancel)</dd>
           </dl>
         </section>
         <section>
